@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Secret Santa draw</title>
+<style>
+:root{--bg:#e8eef2;--card:#fff;--ink:#17324d;--red:#b3213a;--green:#1f6b52;--line:#b8c7d3}
+@media(prefers-color-scheme:dark){:root{--bg:#102030;--card:#182d42;--ink:#eef4f8;--red:#e0566d;--green:#5cc4a0;--line:#3c566e;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 "Trebuchet MS",system-ui,sans-serif}
+main{max-width:32rem;margin:0 auto;padding:2rem 1rem}
+h1{font:700 2.2rem/1.1 Georgia,serif;margin:0 0 1rem}
+button,input{font:inherit;color:inherit;border-radius:8px;border:2px solid var(--line);background:var(--card);padding:.6rem .9rem}
+button{cursor:pointer}
+button.main{background:var(--red);border-color:var(--red);color:#fff;font-weight:700}
+input{width:100%}
+.row{display:flex;gap:.5rem;margin:.5rem 0;flex-wrap:wrap}
+.row input{flex:1;width:auto;min-width:0}
+.list{display:grid;gap:.5rem;margin:1rem 0}
+.err{color:var(--red);font-weight:700}
+.tag{background:var(--card);border:2px dashed var(--red);border-radius:12px;padding:2rem 1rem;text-align:center;margin:1rem 0}
+.tag strong{display:block;font:700 2.5rem Georgia,serif;color:var(--green);overflow-wrap:anywhere}
+svg{width:100%;height:auto;touch-action:manipulation}
+svg line{stroke:var(--red);stroke-width:4}
+svg rect{fill:var(--card);stroke:var(--line);stroke-width:2}
+svg text{fill:var(--ink);font-size:14px;text-anchor:middle;dominant-baseline:central}
+svg g{cursor:pointer}
+svg g.on rect,svg g:focus rect{stroke:var(--green);stroke-width:4}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+const app = document.getElementById('app');
+let names = ['', '', ''], couples = [], picked = null;
+
+// Tiny DOM helper. Text is never parsed as HTML, so odd names are safe.
+function el(tag, props = {}, ...kids) {
+  const n = document.createElement(tag);
+  Object.assign(n, props);
+  n.append(...kids);
+  return n;
+}
+const button = (label, onclick, className = '') => el('button', {type: 'button', onclick, className}, label);
+const show = (title, ...kids) => app.replaceChildren(el('h1', {}, title), ...kids);
+
+// Scrambles the draw so it isn't readable at a glance. This is NOT real encryption.
+const KEY = new TextEncoder().encode('north-pole');
+const scramble = bytes => bytes.map((b, i) => b ^ KEY[i % KEY.length]);
+function encode(data) {
+  const bytes = scramble(new TextEncoder().encode(JSON.stringify(data)));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function decode(str) {
+  const raw = atob(str.replace(/-/g, '+').replace(/_/g, '/'));
+  return JSON.parse(new TextDecoder().decode(scramble(Uint8Array.from(raw, c => c.charCodeAt(0)))));
+}
+
+function randomInt(n) {
+  const a = new Uint32Array(1), limit = 2 ** 32 - (2 ** 32 % n);
+  do crypto.getRandomValues(a); while (a[0] >= limit);
+  return a[0] % n;
+}
+// Shuffle until nobody has themselves or their partner.
+function draw(count, pairs) {
+  for (let attempt = 0; attempt < 20000; attempt++) {
+    const to = [...Array(count).keys()];
+    for (let i = count - 1; i > 0; i--) {
+      const j = randomInt(i + 1);
+      [to[i], to[j]] = [to[j], to[i]];
+    }
+    const ok = to.every((r, g) => r !== g && !pairs.some(([a, b]) => (a === g && b === r) || (b === g && a === r)));
+    if (ok) return to;
+  }
+  return null;
+}
+
+function home() {
+  show('Secret Santa',
+    el('p', {}, 'Add your group, keep couples apart, and share one link.'),
+    button('Create draw', namesStep, 'main'));
+}
+
+function namesStep(error = '') {
+  const rows = names.map((name, i) => el('div', {className: 'row'},
+    el('input', {value: name, placeholder: 'Name ' + (i + 1), ariaLabel: 'Name ' + (i + 1), maxLength: 30,
+      oninput: e => names[i] = e.target.value}),
+    button('Remove', () => { names.splice(i, 1); couples = []; namesStep(); })));
+  show('Who’s in?', ...rows,
+    el('div', {className: 'row'},
+      button('Add name', () => { names.push(''); namesStep(); app.querySelectorAll('input')[names.length - 1].focus(); }),
+      button('Done', () => {
+        const clean = names.map(n => n.trim()).filter(Boolean);
+        if (clean.length < 3) return namesStep('Enter at least 3 names.');
+        if (new Set(clean.map(n => n.toLowerCase())).size < clean.length)
+          return namesStep('Two names match. Add a last initial to tell them apart.');
+        if (clean.join('|') !== names.join('|')) couples = [];
+        names = clean; picked = null; couplesStep();
+      }, 'main')),
+    el('p', {className: 'err', role: 'alert'}, error));
+}
+
+function couplesStep(error = '') {
+  const NS = 'http://www.w3.org/2000/svg';
+  const make = (tag, attrs) => {
+    const n = document.createElementNS(NS, tag);
+    for (const k in attrs) n.setAttribute(k, attrs[k]);
+    return n;
+  };
+  const size = Math.max(400, names.length * 38), c = size / 2, r = c - 65;
+  const pos = names.map((_, i) => {
+    const a = 2 * Math.PI * i / names.length - Math.PI / 2;
+    return [c + r * Math.cos(a), c + r * Math.sin(a)];
+  });
+  const svg = make('svg', {viewBox: `0 0 ${size} ${size}`});
+  couples.forEach(([a, b]) => svg.append(make('line', {x1: pos[a][0], y1: pos[a][1], x2: pos[b][0], y2: pos[b][1]})));
+  names.forEach((name, i) => {
+    const [x, y] = pos[i];
+    const g = make('g', {tabindex: 0, role: 'button', 'aria-label': name, class: picked === i ? 'on' : ''});
+    const text = make('text', {x, y});
+    text.textContent = name.length > 13 ? name.slice(0, 12) + '…' : name;
+    g.append(make('rect', {x: x - 58, y: y - 18, width: 116, height: 36, rx: 18}), text);
+    g.onclick = () => pick(i);
+    g.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(i); } };
+    svg.append(g);
+  });
+  function pick(i) {
+    if (picked === null || picked === i) picked = picked === i ? null : i;
+    else {
+      const same = couples.some(p => p.includes(i) && p.includes(picked));
+      couples = couples.filter(p => !p.includes(i) && !p.includes(picked));
+      if (!same) couples.push([picked, i]);
+      picked = null;
+    }
+    couplesStep();
+  }
+  show('Any couples?',
+    el('p', {}, 'Tap one name, then another, to connect them. Tap the same pair again to disconnect. No couples? Just press Done.'),
+    svg,
+    el('p', {}, couples.map(([a, b]) => `${names[a]} and ${names[b]}`).join(', ')),
+    el('div', {className: 'row'},
+      button('Back', () => namesStep()),
+      button('Done', () => {
+        const to = draw(names.length, couples);
+        if (!to) return couplesStep('No valid draw is possible with these couples. Add people or remove a couple.');
+        location.hash = 'admin=' + encode({id: Date.now(), n: names, t: to});
+      }, 'main')),
+    el('p', {className: 'err', role: 'alert'}, error));
+}
+
+function linkBox(label, url) {
+  const input = el('input', {value: url, readOnly: true, ariaLabel: label, onfocus: e => e.target.select()});
+  const copy = button('Copy', async () => {
+    try { await navigator.clipboard.writeText(url); copy.textContent = 'Copied'; }
+    catch { input.select(); copy.textContent = 'Press Ctrl/Cmd+C'; }
+  });
+  return el('div', {}, el('p', {}, label), el('div', {className: 'row'}, input, copy));
+}
+
+function adminView(code, data, revealed = false) {
+  const base = location.href.split('#')[0];
+  show('Your draw is ready',
+    linkBox('Send this link to everyone, including yourself:', base + '#draw=' + code),
+    linkBox('Keep this admin link private. Bookmark it to reveal the draw later:', base + '#admin=' + code),
+    location.protocol === 'file:' ? el('p', {className: 'err'}, 'These links only work on this computer. Host the page first, then create the draw there.') : '',
+    revealed
+      ? el('div', {className: 'list'}, ...data.n.map((n, i) => el('div', {}, `${n} gives to ${data.n[data.t[i]]}`)),
+          button('Hide assignments', () => adminView(code, data)))
+      : button('Reveal entire draw', () => show('Reveal everything?',
+          el('p', {}, 'You’ll see who every person drew, including who has you.'),
+          el('div', {className: 'row'},
+            button('Keep it secret', () => adminView(code, data), 'main'),
+            button('Reveal', () => adminView(code, data, true))))));
+}
+
+function chooseName(data) {
+  show('Who are you?',
+    el('div', {className: 'list'}, ...data.n.map((name, i) => button(name, () =>
+      show(`Are you ${name}?`,
+        el('p', {}, 'Only continue if this is you. No peeking at other people’s names.'),
+        el('div', {className: 'row'},
+          button('Go back', () => chooseName(data)),
+          button('Yes, show my person', () => show(`${name}, you’re buying for`,
+            el('div', {className: 'tag'}, el('strong', {}, data.n[data.t[i]])),
+            el('p', {}, 'Keep it secret. Open the link again if you forget.'),
+            button('Hide', () => chooseName(data))), 'main')))))));
+}
+
+function route() {
+  const match = location.hash.match(/^#(draw|admin)=(.+)$/);
+  if (!match) return home();
+  try {
+    const data = decode(match[2]);
+    if (!Array.isArray(data.n) || !Array.isArray(data.t)) throw new Error();
+    match[1] === 'admin' ? adminView(match[2], data) : chooseName(data);
+  } catch {
+    show('This link doesn’t work', el('p', {}, 'It may have been cut off. Ask the organiser to send the whole link again.'));
+  }
+}
+addEventListener('hashchange', route);
+route();
+</script>
+</body>
+</html>
